@@ -335,7 +335,7 @@ internal static class Transactions
         return categoryId is not null || value.ValueKind == JsonValueKind.Null;
     }
 
-    private static bool TryReadDate(string? text, out DateOnly date) =>
+    internal static bool TryReadDate(string? text, out DateOnly date) =>
         DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
 
     private static bool TryReadInteger(string? text, int defaultValue, int max, out int number)
@@ -345,5 +345,5 @@ internal static class Transactions
             || (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out number) && number >= 1 && number <= max);
     }
 
-    private const string DateError = "The date must exist and be in the format YYYY-MM-DD.";
+    internal const string DateError = "The date must exist and be in the format YYYY-MM-DD.";
 }

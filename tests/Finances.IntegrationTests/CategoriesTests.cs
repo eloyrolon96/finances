@@ -41,6 +41,43 @@ public class CategoriesTests(Postgres postgres)
         Assert.DoesNotContain("Travel", await NamesAsync(again));
     }
 
+    [Fact]
+    public async Task The_exclusion_mark_is_kept_until_it_is_mentioned()
+    {
+        await using var api = await CreateApiAsync();
+        using var alice = await api.SignInAsAsync("alice@example.com");
+        Assert.Equal(["Transfers"], await ExcludedAsync());
+
+        var path = await alice.CreateCategoryAsync("Pets");
+        Assert.Equal(["Transfers"], await ExcludedAsync());
+        var (status, body) = await alice.SendAsync("PUT", path, """{"name":"Pets","excludedFromReports":true}""");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.True(JsonDocument.Parse(body).RootElement.GetProperty("excludedFromReports").GetBoolean());
+        (_, body) = await alice.SendAsync("PUT", path, Json("Animals"));
+        Assert.True(JsonDocument.Parse(body).RootElement.GetProperty("excludedFromReports").GetBoolean());
+        await alice.SendAsync("PUT", await alice.CategoryAsync("Transfers"), """{"name":"Transfers","excludedFromReports":false}""");
+        (status, _) = await alice.SendAsync("POST", "/categories", """{"name":"Between accounts","excludedFromReports":true}""");
+        Assert.Equal(HttpStatusCode.Created, status);
+        Assert.Equal(["Animals", "Between accounts"], await ExcludedAsync());
+
+        foreach (var invalid in new[] { "null", "1", "\"true\"" })
+        {
+            var json = $$"""{"name":"Other name","excludedFromReports":{{invalid}}}""";
+            foreach (var response in new[] { await alice.SendAsync("POST", "/categories", json), await alice.SendAsync("PUT", path, json) })
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, response.Status);
+                Assert.Equal(["excludedFromReports"], Requests.FailedFields(response.Body));
+            }
+        }
+
+        Assert.DoesNotContain("Other name", await NamesAsync(alice));
+
+        async Task<string[]> ExcludedAsync() =>
+            [.. (await alice.ReadAsync("/categories")).EnumerateArray()
+                .Where(category => category.GetProperty("excludedFromReports").GetBoolean())
+                .Select(category => category.GetProperty("name").GetString()!)];
+    }
+
     [Theory]
     [InlineData("""{}""")]
     [InlineData("""{"name":5}""")]

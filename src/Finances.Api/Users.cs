@@ -73,7 +73,7 @@ internal static class Users
             return DuplicateEmail();
         }
 
-        db.Categories.AddRange(Category.InitialNames.Select(name => new Category(Guid.CreateVersion7(), user.Id, name)));
+        db.Categories.AddRange(Category.InitialFor(user.Id));
         await db.SaveChangesAsync(cancellationToken);
         await dbTransaction.CommitAsync(cancellationToken);
 

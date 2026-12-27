@@ -96,6 +96,7 @@ public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> option
             table.Property(category => category.UserId).HasColumnName("user_id");
             table.Property(category => category.Name).HasColumnName("name").HasMaxLength(Category.MaxNameLength);
             table.Property(category => category.NameKey).HasColumnName("name_key").HasMaxLength(Category.MaxNameLength);
+            table.Property(category => category.ExcludedFromReports).HasColumnName("excluded_from_reports");
             table.HasIndex(category => new { category.UserId, category.NameKey })
                 .IsUnique().HasDatabaseName("ix_categories_user_id_name_key");
             table.HasOne<User>().WithMany().HasForeignKey(category => category.UserId).OnDelete(DeleteBehavior.NoAction);

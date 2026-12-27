@@ -4,7 +4,7 @@
 
 A personal finance backend, under construction. The goal is to import statements from different banks, categorize transactions and detect anomalous charges.
 
-For now you can register, create accounts, enter transactions by hand, import them from a bank's CSV and categorize them with your own rules. There are no reports yet.
+For now you can register, create accounts, enter transactions by hand, import them from a bank's CSV, categorize them with your own rules and see what you spend by period. There are no alerts yet.
 
 ## Getting started
 
@@ -41,10 +41,12 @@ The OpenAPI documentation is at `http://localhost:8080/openapi/v1.json`.
 | `GET`, `PUT` and `DELETE /accounts/{id}/transactions/{id}` | Shows, corrects or deletes a transaction |
 | `PUT /accounts/{id}/transactions/{id}/category` | Assigns a category to a transaction, or removes it with `null` |
 | `GET` and `POST /categories` | Lists your categories or creates one; you start with 13 |
-| `GET`, `PUT` and `DELETE /categories/{id}` | Shows, renames or deletes a category |
+| `GET`, `PUT` and `DELETE /categories/{id}` | Shows, renames, excludes from reports or deletes a category |
 | `GET` and `POST /rules` | Lists your categorization rules or creates one |
 | `GET`, `PUT` and `DELETE /rules/{id}` | Shows, changes or deletes a rule |
 | `POST /rules/apply` | Applies the rules to the transactions without a category |
+| `GET /reports/summary` | Adds up spending and income between two dates (`from` and `to`), with optional `account` |
+| `GET /reports/evolution` | The same for each month between two, up to 36, with optional `account` |
 | `GET` and `POST /accounts/{id}/imports` | Lists the imports of an account or uploads a CSV statement |
 | `GET /accounts/{id}/imports/{id}` | Shows the status, the result and the errors of an import |
 
@@ -95,6 +97,20 @@ curl "localhost:8080/accounts/<id>/transactions?category=none" -H "Authorization
 - **Matching:** uppercase and lowercase are equal, but accents are not. If several rules match, the longest text wins; between texts of the same length, the first one alphabetically.
 - **Deleting a category:** its rules are deleted too, and its transactions remain without a category.
 - **Limits:** 100 categories and 500 rules per person.
+
+### Seeing what you spend
+
+```
+curl "localhost:8080/reports/summary?from=2027-01-01&to=2027-01-31" -H "Authorization: Bearer <token>"
+curl "localhost:8080/reports/evolution?from=2027-01&to=2027-12" -H "Authorization: Bearer <token>"
+```
+
+Each currency is added up separately, without conversions, and spending is shown as a positive number.
+
+- **Refunds:** they reduce the spending of their category. If a category has more refunds than purchases, it counts as income.
+- **Without a category:** what goes out and what comes in are added up separately, because they can be unrelated.
+- **Transfers between your accounts and card payments:** give both sides the Transfers category, for example with a rule. It is excluded from reports, so they do not count as spending or income. `excludedTransactions` says how many were left out. You can exclude other categories with `"excludedFromReports": true`.
+- **Months and periods:** refunds are netted within each month. If you buy in January and get the refund in February, the months do not add up to the spending of the whole period, but the difference does.
 
 A session expires after 7 days without use, or 30 days after it started. Five failed logins in a row block that email for 15 minutes. A forgotten password cannot be recovered yet.
 

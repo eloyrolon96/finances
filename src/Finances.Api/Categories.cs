@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Finances.Domain;
 using Finances.Infrastructure;
@@ -8,10 +10,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Finances.Api;
 
+/// <summary>The mark arrives unconverted, to tell a missing value from an invalid one.</summary>
 internal sealed record CategoryInput(
-    [property: JsonConverter(typeof(LenientString)), Description("From 1 to 50 characters, without the spaces at the ends.")] string? Name);
+    [property: JsonConverter(typeof(LenientString)), Description("From 1 to 50 characters, without the spaces at the ends.")] string? Name,
+    JsonElement ExcludedFromReports);
 
-internal sealed record CategoryResponse(Guid Id, string Name);
+internal sealed record CategoryResponse(
+    Guid Id, string Name, [property: Description("Whether its transactions are left out of the reports.")] bool ExcludedFromReports);
 
 internal static class Categories
 {
@@ -32,6 +37,7 @@ internal static class Categories
 
         group.MapPut("/{categoryId:guid}", RenameAsync)
             .WithSummary("Renames a category")
+            .WithDescription("Without excludedFromReports, it keeps the one it had.")
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
@@ -52,19 +58,19 @@ internal static class Categories
         ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken) =>
         TypedResults.Ok(await db.CategoriesOf(principal)
             .OrderBy(category => category.NameKey)
-            .Select(category => new CategoryResponse(category.Id, category.Name))
+            .Select(category => new CategoryResponse(category.Id, category.Name, category.ExcludedFromReports))
             .ToListAsync(cancellationToken));
 
     private static async Task<Results<Created<CategoryResponse>, ValidationProblem, ProblemHttpResult>> CreateAsync(
         CategoryInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
     {
-        var name = input.Name?.Trim();
-        if (!Category.IsValidName(name))
+        if (!TryRead(input, out var name, out var excluded, out var errors))
         {
-            return InvalidName();
+            return TypedResults.ValidationProblem(errors);
         }
 
-        var category = new Category(Guid.CreateVersion7(), SessionAuthentication.UserId(principal), name);
+        var category = new Category(
+            Guid.CreateVersion7(), SessionAuthentication.UserId(principal), name, excludedFromReports: excluded ?? false);
         await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.LockUserAsync(category.UserId, cancellationToken);
         if (await db.CategoriesOf(principal).AnyAsync(other => other.NameKey == category.NameKey, cancellationToken))
@@ -81,7 +87,7 @@ internal static class Categories
         db.Categories.Add(category);
         await db.SaveChangesAsync(cancellationToken);
         await dbTransaction.CommitAsync(cancellationToken);
-        return TypedResults.Created($"/categories/{category.Id}", new CategoryResponse(category.Id, category.Name));
+        return TypedResults.Created($"/categories/{category.Id}", new CategoryResponse(category.Id, category.Name, category.ExcludedFromReports));
     }
 
     private static async Task<Results<Ok<CategoryResponse>, ProblemHttpResult>> GetAsync(
@@ -89,7 +95,7 @@ internal static class Categories
     {
         var owned = await db.CategoriesOf(principal)
             .Where(category => category.Id == categoryId)
-            .Select(category => new CategoryResponse(category.Id, category.Name))
+            .Select(category => new CategoryResponse(category.Id, category.Name, category.ExcludedFromReports))
             .SingleOrDefaultAsync(cancellationToken);
         return owned is null ? Accounts.NotFound() : TypedResults.Ok(owned);
     }
@@ -97,10 +103,9 @@ internal static class Categories
     private static async Task<Results<Ok<CategoryResponse>, ValidationProblem, ProblemHttpResult>> RenameAsync(
         Guid categoryId, CategoryInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
     {
-        var name = input.Name?.Trim();
-        if (!Category.IsValidName(name))
+        if (!TryRead(input, out var name, out var excluded, out var errors))
         {
-            return InvalidName();
+            return TypedResults.ValidationProblem(errors);
         }
 
         var key = Category.KeyOf(name);
@@ -117,16 +122,19 @@ internal static class Categories
             return Repeated();
         }
 
-        var updated = await db.CategoriesOf(principal)
+        await db.CategoriesOf(principal)
             .Where(category => category.Id == categoryId)
             .ExecuteUpdateAsync(
                 changes => changes
                     .SetProperty(category => category.Name, name)
-                    .SetProperty(category => category.NameKey, key),
+                    .SetProperty(category => category.NameKey, key)
+                    .SetProperty(category => category.ExcludedFromReports, category => excluded ?? category.ExcludedFromReports),
                 cancellationToken);
+
+        // It may have been deleted in the meantime: then this query does not find it.
+        var response = await GetAsync(categoryId, principal, db, cancellationToken);
         await dbTransaction.CommitAsync(cancellationToken);
-        // It may have been deleted in the meantime.
-        return updated == 0 ? Accounts.NotFound() : TypedResults.Ok(new CategoryResponse(categoryId, name));
+        return response.Result is Ok<CategoryResponse> owned ? owned : Accounts.NotFound();
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
@@ -139,10 +147,26 @@ internal static class Categories
         return deleted == 0 ? Accounts.NotFound() : TypedResults.NoContent();
     }
 
-    private static ValidationProblem InvalidName() => TypedResults.ValidationProblem(new Dictionary<string, string[]>
+    /// <param name="excluded"><c>null</c> if the request does not mention it.</param>
+    private static bool TryRead(
+        CategoryInput input, [NotNullWhen(true)] out string? name, out bool? excluded, out Dictionary<string, string[]> errors)
     {
-        ["name"] = [$"The name must have between 1 and {Category.MaxNameLength} characters, without line breaks."],
-    });
+        errors = [];
+        name = input.Name?.Trim();
+        if (!Category.IsValidName(name))
+        {
+            errors["name"] = [$"The name must have between 1 and {Category.MaxNameLength} characters, without line breaks."];
+        }
+
+        var mark = input.ExcludedFromReports.ValueKind;
+        excluded = mark is JsonValueKind.True or JsonValueKind.False ? mark == JsonValueKind.True : null;
+        if (excluded is null && mark != JsonValueKind.Undefined)
+        {
+            errors["excludedFromReports"] = ["It must be true or false."];
+        }
+
+        return errors.Count == 0;
+    }
 
     private static ProblemHttpResult Repeated() =>
         TypedResults.Problem("There is already a category with that name.", statusCode: StatusCodes.Status409Conflict);

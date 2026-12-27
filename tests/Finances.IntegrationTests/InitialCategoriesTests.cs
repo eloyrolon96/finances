@@ -18,12 +18,21 @@ public class InitialCategoriesTests(Postgres postgres)
         db.Users.Add(new User(Guid.CreateVersion7(), email, "hash", DateTimeOffset.UnixEpoch));
         await db.SaveChangesAsync();
 
+        await db.GetService<IMigrator>().MigrateAsync("TransactionCategories");
+        // Someone who renamed it no longer has a category with that name.
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO users (id, email, password_hash, created_at) VALUES (gen_random_uuid(), 'renamed@example.com', 'hash', now());
+            INSERT INTO categories (id, user_id, name, name_key) SELECT gen_random_uuid(), id, 'Moves', 'MOVES' FROM users WHERE email = 'renamed@example.com'
+            """);
+
         await db.Database.MigrateAsync();
         await using var api = new TestApi(connectionString);
         using var after = await api.SignInAsAsync("after@example.com");
 
         var categories = await db.Categories.AsNoTracking().ToListAsync();
-        var perPerson = categories.GroupBy(category => category.UserId).ToList();
+        Assert.Equal(["Transfers", "Transfers"], categories.Where(category => category.ExcludedFromReports).Select(category => category.Name));
+        Assert.Single(categories, category => category.Name == "Moves");
+        var perPerson = categories.Where(category => category.Name != "Moves").GroupBy(category => category.UserId).ToList();
         Assert.Equal(2, perPerson.Count);
         Assert.All(perPerson, own => Assert.Equal(Category.InitialNames.Order(), own.Select(category => category.Name).Order()));
         Assert.All(categories, category => Assert.Equal(Category.KeyOf(category.Name), category.NameKey));

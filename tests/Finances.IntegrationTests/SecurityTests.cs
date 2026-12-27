@@ -67,6 +67,8 @@ public class SecurityTests(Postgres postgres)
     [InlineData("/categories/{categoryId}", "get", "200", "401", "404")]
     [InlineData("/categories/{categoryId}", "put", "200", "400", "401", "404", "409")]
     [InlineData("/categories/{categoryId}", "delete", "204", "401", "404")]
+    [InlineData("/reports/summary", "get", "200", "400", "401")]
+    [InlineData("/reports/evolution", "get", "200", "400", "401")]
     [InlineData("/rules", "get", "200", "401")]
     [InlineData("/rules", "post", "201", "400", "401", "409")]
     [InlineData("/rules/{ruleId}", "get", "200", "401", "404")]
@@ -99,6 +101,23 @@ public class SecurityTests(Postgres postgres)
         Assert.All(fields, field => Assert.Contains($"`{field.Name}`: ", operation.GetProperty("description").GetString()));
     }
 
+    [Theory]
+    [InlineData("/reports/summary")]
+    [InlineData("/reports/evolution")]
+    public async Task The_documentation_says_which_report_parameters_are_required(string path)
+    {
+        await using var api = new TestApi(await postgres.CreateMigratedDatabaseAsync());
+
+        var document = await api.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+
+        var operation = document.GetProperty("paths").GetProperty(path).GetProperty("get");
+        var required = operation.GetProperty("parameters").EnumerateArray()
+            .Where(parameter => parameter.TryGetProperty("required", out var value) && value.GetBoolean())
+            .Select(parameter => parameter.GetProperty("name").GetString());
+        Assert.Equal(["from", "to"], required);
+        Assert.Contains("income minus spending", operation.GetProperty("description").GetString());
+    }
+
     [Fact]
     public async Task The_documentation_gives_the_type_and_sign_of_the_amount()
     {
@@ -124,6 +143,9 @@ public class SecurityTests(Postgres postgres)
             Assert.Equal(["null", "string"], Property(schema, "categoryId").GetProperty("type").EnumerateArray().Select(type => type.GetString()).Order());
         }
 
+        Assert.Equal("boolean", Property("CategoryInput", "excludedFromReports").GetProperty("type").GetString());
+        Assert.DoesNotContain("excludedFromReports", schemas.GetProperty("CategoryInput").GetProperty("required").EnumerateArray().Select(name => name.GetString()));
+        Assert.Equal("number", Property("SpendingSummary", "spending").GetProperty("type").GetString());
         Assert.Equal("uuid", Property("TransactionResponse", "categoryId").GetProperty("format").GetString());
 
         JsonElement Property(string schema, string name) =>

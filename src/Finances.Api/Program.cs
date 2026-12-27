@@ -70,6 +70,7 @@ app.MapTransactions();
 app.MapImports();
 app.MapCategories();
 app.MapRules();
+app.MapReports();
 
 app.Run();
 return 0;

@@ -66,6 +66,10 @@ namespace Finances.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<bool>("ExcludedFromReports")
+                        .HasColumnType("boolean")
+                        .HasColumnName("excluded_from_reports");
+
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasMaxLength(50)

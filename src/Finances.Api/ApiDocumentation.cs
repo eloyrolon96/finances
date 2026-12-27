@@ -47,6 +47,16 @@ internal static class ApiDocumentation
                     };
                 }
 
+                if (context.JsonTypeInfo.Type == typeof(CategoryInput))
+                {
+                    properties["excludedFromReports"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.Boolean,
+                        Description = "Whether its transactions are left out of the reports.",
+                    };
+                    schema.Required?.Remove("excludedFromReports");
+                }
+
                 if (context.JsonTypeInfo.Type == typeof(NewTransactionInput) || context.JsonTypeInfo.Type == typeof(CategoryAssignment))
                 {
                     var isNew = context.JsonTypeInfo.Type == typeof(NewTransactionInput);
