@@ -15,12 +15,20 @@ namespace Finances.Api;
 /// The date and the amount arrive unconverted: automatic conversion rejects the request without saying
 /// which field is wrong, and rounds amounts with too many decimals.
 /// </summary>
-internal sealed record TransactionInput(
+internal record TransactionInput(
     [property: JsonConverter(typeof(LenientString)), Description("In the format YYYY-MM-DD.")] string? Date,
     JsonElement? Amount,
     [property: JsonConverter(typeof(LenientString)), Description("From 1 to 200 characters.")] string? Description);
 
-internal sealed record TransactionResponse(Guid Id, DateOnly Date, decimal Amount, string Currency, string Description);
+/// <summary>Only when creating: correcting a transaction does not touch its category.</summary>
+internal sealed record NewTransactionInput(string? Date, JsonElement? Amount, string? Description, JsonElement CategoryId)
+    : TransactionInput(Date, Amount, Description);
+
+/// <summary>The category arrives unconverted, to tell <c>null</c> from a missing or invalid value.</summary>
+internal sealed record CategoryAssignment(JsonElement CategoryId);
+
+internal sealed record TransactionResponse(
+    Guid Id, DateOnly Date, decimal Amount, string Currency, string Description, Guid? CategoryId);
 
 internal sealed record TransactionPage(IReadOnlyList<TransactionResponse> Transactions, int Page, int PageSize, bool HasMore);
 
@@ -29,6 +37,7 @@ internal static class Transactions
     private const int DefaultPageSize = 50;
     private const int MaxPageSize = 100;
     private const int MaxPage = 1_000_000;
+    private const string WithoutCategory = "none";
 
     public static void MapTransactions(this IEndpointRouteBuilder routes)
     {
@@ -39,9 +48,15 @@ internal static class Transactions
         group.MapGet("", ListAsync)
             .WithSummary("Lists the transactions of an account")
             .WithDescription("From newest to oldest.");
-        group.MapPost("", CreateAsync).WithSummary("Adds a transaction");
+        group.MapPost("", CreateAsync)
+            .WithSummary("Adds a transaction")
+            .WithDescription("Without a category, it gets the one of the rules, if any matches.");
         group.MapGet("/{transactionId:guid}", GetAsync).WithSummary("Shows a transaction");
-        group.MapPut("/{transactionId:guid}", UpdateAsync).WithSummary("Updates a transaction");
+        group.MapPut("/{transactionId:guid}", UpdateAsync)
+            .WithSummary("Updates a transaction")
+            .WithDescription("Its category does not change.");
+        group.MapPut("/{transactionId:guid}/category", AssignCategoryAsync)
+            .WithSummary("Assigns a category to a transaction, or removes it");
         group.MapDelete("/{transactionId:guid}", DeleteAsync).WithSummary("Deletes a transaction");
     }
 
@@ -49,6 +64,7 @@ internal static class Transactions
         Guid accountId,
         [Description("First date included, YYYY-MM-DD.")] string? from,
         [Description("Last date included, YYYY-MM-DD.")] string? to,
+        [Description("Identifier of a category, or none for the transactions without one.")] string? category,
         [Description("Page number, starting at 1.")] string? page,
         [Description("Transactions per page, from 1 to 100. Defaults to 50.")] string? pageSize,
         ClaimsPrincipal principal,
@@ -70,6 +86,12 @@ internal static class Transactions
         if (errors.Count == 0 && from is not null && to is not null && lastDate < firstDate)
         {
             errors["to"] = ["The period ends before it starts."];
+        }
+
+        Guid categoryId = default;
+        if (category is not null and not WithoutCategory && !Guid.TryParse(category, out categoryId))
+        {
+            errors["category"] = [Rules.CategoryError];
         }
 
         if (!TryReadInteger(page, 1, MaxPage, out var pageNumber))
@@ -103,13 +125,27 @@ internal static class Transactions
             query = query.Where(transaction => transaction.Date <= lastDate);
         }
 
+        if (category == WithoutCategory)
+        {
+            query = query.Where(transaction => transaction.CategoryId == null);
+        }
+        else if (category is not null)
+        {
+            if (!await db.CategoriesOf(principal).AnyAsync(owned => owned.Id == categoryId, cancellationToken))
+            {
+                return Rules.UnknownCategory("category");
+            }
+
+            query = query.Where(transaction => transaction.CategoryId == categoryId);
+        }
+
         // Asks for one extra to know if there is another page. The id breaks ties on the same date.
         var transactions = await query
             .OrderByDescending(transaction => transaction.Date).ThenByDescending(transaction => transaction.Id)
             .Skip((pageNumber - 1) * size)
             .Take(size + 1)
             .Select(transaction => new TransactionResponse(
-                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description))
+                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description, transaction.CategoryId))
             .ToListAsync(cancellationToken);
 
         return TypedResults.Ok(new TransactionPage(
@@ -117,9 +153,15 @@ internal static class Transactions
     }
 
     private static async Task<Results<Created<TransactionResponse>, ValidationProblem, ProblemHttpResult>> CreateAsync(
-        Guid accountId, TransactionInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+        Guid accountId, NewTransactionInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
     {
         var errors = Validate(input, out var date, out var amount);
+        Guid? categoryId = null;
+        if (input.CategoryId.ValueKind != JsonValueKind.Undefined && !TryReadCategory(input.CategoryId, out categoryId))
+        {
+            errors["categoryId"] = [Rules.CategoryError];
+        }
+
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
@@ -134,11 +176,24 @@ internal static class Transactions
             return Accounts.NotFound();
         }
 
-        var transaction = new Transaction(Guid.CreateVersion7(), accountId, date, amount, currency, input.Description!);
+        var userId = SessionAuthentication.UserId(principal);
+        await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (categoryId is null)
+        {
+            categoryId = (await db.LockRulesAsync(userId, cancellationToken)).Find(input.Description!);
+        }
+        else if (!await db.LockCategoryAsync(userId, categoryId.Value, cancellationToken))
+        {
+            return Rules.UnknownCategory("categoryId");
+        }
+
+        var transaction = new Transaction(
+            Guid.CreateVersion7(), accountId, date, amount, currency, input.Description!, categoryId: categoryId);
         db.Transactions.Add(transaction);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await dbTransaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException
         {
@@ -151,7 +206,7 @@ internal static class Transactions
 
         return TypedResults.Created(
             $"/accounts/{accountId}/transactions/{transaction.Id}",
-            new TransactionResponse(transaction.Id, date, amount, currency, transaction.Description));
+            new TransactionResponse(transaction.Id, date, amount, currency, transaction.Description, categoryId));
     }
 
     private static async Task<Results<Ok<TransactionResponse>, ProblemHttpResult>> GetAsync(
@@ -160,7 +215,7 @@ internal static class Transactions
         var owned = await db.TransactionsOf(principal, accountId)
             .Where(transaction => transaction.Id == transactionId)
             .Select(transaction => new TransactionResponse(
-                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description))
+                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description, transaction.CategoryId))
             .SingleOrDefaultAsync(cancellationToken);
         return owned is null ? Accounts.NotFound() : TypedResults.Ok(owned);
     }
@@ -190,6 +245,36 @@ internal static class Transactions
 
         // If it is not theirs nothing was changed, and this query does not find it either.
         var response = await GetAsync(accountId, transactionId, principal, db, cancellationToken);
+        return response.Result is Ok<TransactionResponse> owned ? owned : Accounts.NotFound();
+    }
+
+    private static async Task<Results<Ok<TransactionResponse>, ValidationProblem, ProblemHttpResult>> AssignCategoryAsync(
+        Guid accountId,
+        Guid transactionId,
+        CategoryAssignment input,
+        ClaimsPrincipal principal,
+        FinancesDbContext db,
+        CancellationToken cancellationToken)
+    {
+        if (!TryReadCategory(input.CategoryId, out var categoryId))
+        {
+            return Rules.UnknownCategory("categoryId");
+        }
+
+        await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        if (categoryId is not null
+            && !await db.LockCategoryAsync(SessionAuthentication.UserId(principal), categoryId.Value, cancellationToken))
+        {
+            return Rules.UnknownCategory("categoryId");
+        }
+
+        await db.TransactionsOf(principal, accountId)
+            .Where(transaction => transaction.Id == transactionId)
+            .ExecuteUpdateAsync(changes => changes.SetProperty(transaction => transaction.CategoryId, categoryId), cancellationToken);
+
+        // As when updating: if it is not theirs, this query does not find it.
+        var response = await GetAsync(accountId, transactionId, principal, db, cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
         return response.Result is Ok<TransactionResponse> owned ? owned : Accounts.NotFound();
     }
 
@@ -232,6 +317,22 @@ internal static class Transactions
         }
 
         return errors;
+    }
+
+    /// <returns><c>true</c> with an identifier or with <c>null</c>, which means no category.</returns>
+    private static bool TryReadCategory(JsonElement value, out Guid? categoryId)
+    {
+        categoryId = null;
+        try
+        {
+            categoryId = value.ValueKind == JsonValueKind.String && value.TryGetGuid(out var id) ? id : null;
+        }
+        catch (InvalidOperationException)
+        {
+            // Incomplete Unicode, such as "\ud800".
+        }
+
+        return categoryId is not null || value.ValueKind == JsonValueKind.Null;
     }
 
     private static bool TryReadDate(string? text, out DateOnly date) =>

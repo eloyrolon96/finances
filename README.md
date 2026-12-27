@@ -4,7 +4,7 @@
 
 A personal finance backend, under construction. The goal is to import statements from different banks, categorize transactions and detect anomalous charges.
 
-For now you can register, create accounts, enter transactions by hand and import them from a bank's CSV. There are no categories or reports yet.
+For now you can register, create accounts, enter transactions by hand, import them from a bank's CSV and categorize them with your own rules. There are no reports yet.
 
 ## Getting started
 
@@ -37,8 +37,14 @@ The OpenAPI documentation is at `http://localhost:8080/openapi/v1.json`.
 | `DELETE /sessions/current` | Logs out |
 | `GET` and `POST /accounts` | Lists your accounts or creates one: `bank`, `card` or `cash`, in EUR, USD or DKK |
 | `GET`, `PUT` and `DELETE /accounts/{id}` | Shows, renames or deletes an account; only accounts without transactions can be deleted |
-| `GET` and `POST /accounts/{id}/transactions` | Lists transactions, with optional `from`, `to`, `page` and `pageSize`, or adds one |
+| `GET` and `POST /accounts/{id}/transactions` | Lists transactions, with optional `from`, `to`, `category`, `page` and `pageSize`, or adds one |
 | `GET`, `PUT` and `DELETE /accounts/{id}/transactions/{id}` | Shows, corrects or deletes a transaction |
+| `PUT /accounts/{id}/transactions/{id}/category` | Assigns a category to a transaction, or removes it with `null` |
+| `GET` and `POST /categories` | Lists your categories or creates one; you start with 13 |
+| `GET`, `PUT` and `DELETE /categories/{id}` | Shows, renames or deletes a category |
+| `GET` and `POST /rules` | Lists your categorization rules or creates one |
+| `GET`, `PUT` and `DELETE /rules/{id}` | Shows, changes or deletes a rule |
+| `POST /rules/apply` | Applies the rules to the transactions without a category |
 | `GET` and `POST /accounts/{id}/imports` | Lists the imports of an account or uploads a CSV statement |
 | `GET /accounts/{id}/imports/{id}` | Shows the status, the result and the errors of an import |
 
@@ -72,6 +78,23 @@ The import is processed in the background. Get the result with the `id` it retur
 - **Limits:** 5 MB, 10,000 rows and 200 columns per file, in UTF-8 or Windows-1252.
 
 For statements with two amount columns, use `outflowColumn` and `inflowColumn` instead of `amountColumn`. For cards that show purchases as positive, add `invertSign=true`.
+
+### Categorizing transactions
+
+A rule gives a category to the transactions whose description contains a text:
+
+```
+curl localhost:8080/categories -H "Authorization: Bearer <token>"
+curl -X POST localhost:8080/rules -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"text":"supermarket","categoryId":"<id>"}'
+curl -X POST localhost:8080/rules/apply -H "Authorization: Bearer <token>"
+curl "localhost:8080/accounts/<id>/transactions?category=none" -H "Authorization: Bearer <token>"
+```
+
+- **New transactions:** the rules apply on their own when importing, and when entering a transaction without a category.
+- **Existing ones:** they only change with `POST /rules/apply`, and only if they have no category. This includes the ones you left without a category on purpose.
+- **Matching:** uppercase and lowercase are equal, but accents are not. If several rules match, the longest text wins; between texts of the same length, the first one alphabetically.
+- **Deleting a category:** its rules are deleted too, and its transactions remain without a category.
+- **Limits:** 100 categories and 500 rules per person.
 
 A session expires after 7 days without use, or 30 days after it started. Five failed logins in a row block that email for 15 minutes. A forgotten password cannot be recovered yet.
 

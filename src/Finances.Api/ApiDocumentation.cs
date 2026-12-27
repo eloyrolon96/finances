@@ -35,14 +35,34 @@ internal static class ApiDocumentation
                 schema.Format = "decimal";
                 schema.Pattern = null;
             }
-            else if (context.JsonTypeInfo.Type == typeof(TransactionInput) && schema.Properties is { } properties)
+            else if (schema.Properties is { } properties)
             {
-                properties["amount"] = new OpenApiSchema
+                if (context.JsonTypeInfo.Type.IsAssignableTo(typeof(TransactionInput)))
                 {
-                    Type = JsonSchemaType.Number,
-                    Format = "decimal",
-                    Description = "Negative if the money goes out, positive if it comes in. Up to two decimals.",
-                };
+                    properties["amount"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.Number,
+                        Format = "decimal",
+                        Description = "Negative if the money goes out, positive if it comes in. Up to two decimals.",
+                    };
+                }
+
+                if (context.JsonTypeInfo.Type == typeof(NewTransactionInput) || context.JsonTypeInfo.Type == typeof(CategoryAssignment))
+                {
+                    var isNew = context.JsonTypeInfo.Type == typeof(NewTransactionInput);
+                    properties["categoryId"] = new OpenApiSchema
+                    {
+                        Type = JsonSchemaType.String | JsonSchemaType.Null,
+                        Format = "uuid",
+                        Description = isNew
+                            ? "One of your categories. Without it, the rules decide."
+                            : "One of your categories, or null to remove it.",
+                    };
+                    if (isNew)
+                    {
+                        schema.Required?.Remove("categoryId");
+                    }
+                }
             }
 
             return Task.CompletedTask;

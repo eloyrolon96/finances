@@ -47,8 +47,9 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
     private async Task ProcessAsync(StatementImport import, CancellationToken cancellationToken)
     {
         // Locks the account: another import for the same account waits until this one ends.
-        var currency = (await db.Database
-            .SqlQuery<string>($"""SELECT currency AS "Value" FROM accounts WHERE id = {import.AccountId} FOR UPDATE""")
+        var account = (await db.Accounts
+            .FromSql($"SELECT * FROM accounts WHERE id = {import.AccountId} FOR UPDATE")
+            .AsNoTracking()
             .ToListAsync(cancellationToken)).Single();
 
         var parsed = CsvStatementReader.Read(import.Content!, import.Options);
@@ -58,6 +59,8 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
             return;
         }
 
+        // Before changing transactions, to avoid deadlocks with the deletion of a category.
+        var matcher = await db.LockRulesAsync(account.UserId, cancellationToken);
         var match = StatementMatcher.Match(parsed.Rows, await GetExistingAsync(import.AccountId, parsed.Rows, cancellationToken));
         if (match.Recognized.Count > 0)
         {
@@ -73,7 +76,14 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
         }
 
         db.Transactions.AddRange(match.Missing.Select(row => new Transaction(
-            Guid.CreateVersion7(), import.AccountId, row.Date, row.Amount, currency, row.Description, row.Fingerprint)));
+            Guid.CreateVersion7(),
+            import.AccountId,
+            row.Date,
+            row.Amount,
+            account.Currency,
+            row.Description,
+            row.Fingerprint,
+            matcher.Find(row.Description))));
         import.Complete(parsed.Rows.Count, match.Missing.Count);
     }
 

@@ -57,6 +57,8 @@ internal static class Users
 
         var user = new User(Guid.CreateVersion7(), email!, hasher.HashPassword(email!, input.Password!), clock.GetUtcNow());
 
+        await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
         // Another registration with the same email may be saved between the query and the insert. With ON CONFLICT
         // the database discards it without an error: the error would leave the email in the PostgreSQL logs.
         var inserted = await db.Database.ExecuteSqlAsync(
@@ -70,6 +72,10 @@ internal static class Users
         {
             return DuplicateEmail();
         }
+
+        db.Categories.AddRange(Category.InitialNames.Select(name => new Category(Guid.CreateVersion7(), user.Id, name)));
+        await db.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return TypedResults.Created("/users/me", new UserResponse(user.Id, user.Email.Value));
     }

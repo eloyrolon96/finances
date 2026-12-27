@@ -61,6 +61,18 @@ public class SecurityTests(Postgres postgres)
     [InlineData("/accounts/{accountId}/transactions/{transactionId}", "get", "200", "401", "404")]
     [InlineData("/accounts/{accountId}/transactions/{transactionId}", "put", "200", "400", "401", "404")]
     [InlineData("/accounts/{accountId}/transactions/{transactionId}", "delete", "204", "401", "404")]
+    [InlineData("/accounts/{accountId}/transactions/{transactionId}/category", "put", "200", "400", "401", "404")]
+    [InlineData("/categories", "get", "200", "401")]
+    [InlineData("/categories", "post", "201", "400", "401", "409")]
+    [InlineData("/categories/{categoryId}", "get", "200", "401", "404")]
+    [InlineData("/categories/{categoryId}", "put", "200", "400", "401", "404", "409")]
+    [InlineData("/categories/{categoryId}", "delete", "204", "401", "404")]
+    [InlineData("/rules", "get", "200", "401")]
+    [InlineData("/rules", "post", "201", "400", "401", "409")]
+    [InlineData("/rules/{ruleId}", "get", "200", "401", "404")]
+    [InlineData("/rules/{ruleId}", "put", "200", "400", "401", "404", "409")]
+    [InlineData("/rules/{ruleId}", "delete", "204", "401", "404")]
+    [InlineData("/rules/apply", "post", "200", "401")]
     public async Task The_documentation_describes_every_operation(string path, string method, params string[] statuses)
     {
         await using var api = new TestApi(await postgres.CreateMigratedDatabaseAsync());
@@ -103,6 +115,16 @@ public class SecurityTests(Postgres postgres)
         Assert.Equal("string", Property("AccountInput", "type").GetProperty("type").GetString());
         Assert.Contains("card", Property("AccountInput", "type").GetProperty("description").GetString());
         Assert.Contains("Negative if the money goes out", amount.GetProperty("description").GetString());
+
+        Assert.Equal("number", Property("NewTransactionInput", "amount").GetProperty("type").GetString());
+        Assert.Equal("string", Property("NewTransactionInput", "date").GetProperty("type").GetString());
+        Assert.Contains("YYYY-MM-DD", Property("NewTransactionInput", "date").GetProperty("description").GetString());
+        foreach (var schema in new[] { "NewTransactionInput", "CategoryAssignment" })
+        {
+            Assert.Equal(["null", "string"], Property(schema, "categoryId").GetProperty("type").EnumerateArray().Select(type => type.GetString()).Order());
+        }
+
+        Assert.Equal("uuid", Property("TransactionResponse", "categoryId").GetProperty("format").GetString());
 
         JsonElement Property(string schema, string name) =>
             schemas.GetProperty(schema).GetProperty("properties").GetProperty(name);

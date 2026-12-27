@@ -18,6 +18,10 @@ public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> option
 
     public DbSet<Transaction> Transactions => Set<Transaction>();
 
+    public DbSet<Category> Categories => Set<Category>();
+
+    public DbSet<CategoryRule> CategoryRules => Set<CategoryRule>();
+
     public DbSet<StatementImport> Imports => Set<StatementImport>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -74,11 +78,43 @@ public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> option
             table.Property(transaction => transaction.Description).HasColumnName("description")
                 .HasMaxLength(Transaction.MaxDescriptionLength);
             table.Property(transaction => transaction.SourceFingerprint).HasColumnName("source_fingerprint");
+            table.Property(transaction => transaction.CategoryId).HasColumnName("category_id");
             table.Ignore(transaction => transaction.Money);
+            table.HasIndex(transaction => transaction.CategoryId).HasDatabaseName("ix_transactions_category_id");
+            table.HasOne<Category>().WithMany().HasForeignKey(transaction => transaction.CategoryId).OnDelete(DeleteBehavior.SetNull);
             table.HasIndex(transaction => new { transaction.AccountId, transaction.Date, transaction.Id })
                 .HasDatabaseName("ix_transactions_account_id_date_id");
             // Prevents deleting an account with transactions, even if they are added at the same time.
             table.HasOne<Account>().WithMany().HasForeignKey(transaction => transaction.AccountId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<Category>(table =>
+        {
+            table.ToTable("categories");
+            table.HasKey(category => category.Id);
+            table.Property(category => category.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(category => category.UserId).HasColumnName("user_id");
+            table.Property(category => category.Name).HasColumnName("name").HasMaxLength(Category.MaxNameLength);
+            table.Property(category => category.NameKey).HasColumnName("name_key").HasMaxLength(Category.MaxNameLength);
+            table.HasIndex(category => new { category.UserId, category.NameKey })
+                .IsUnique().HasDatabaseName("ix_categories_user_id_name_key");
+            table.HasOne<User>().WithMany().HasForeignKey(category => category.UserId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<CategoryRule>(table =>
+        {
+            table.ToTable("category_rules");
+            table.HasKey(rule => rule.Id);
+            table.Property(rule => rule.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(rule => rule.UserId).HasColumnName("user_id");
+            table.Property(rule => rule.CategoryId).HasColumnName("category_id");
+            table.Property(rule => rule.Text).HasColumnName("text").HasMaxLength(CategoryRule.MaxTextLength);
+            table.Property(rule => rule.TextKey).HasColumnName("text_key").HasMaxLength(CategoryRule.MaxTextLength);
+            table.HasIndex(rule => new { rule.UserId, rule.TextKey })
+                .IsUnique().HasDatabaseName("ix_category_rules_user_id_text_key");
+            table.HasIndex(rule => rule.CategoryId).HasDatabaseName("ix_category_rules_category_id");
+            table.HasOne<User>().WithMany().HasForeignKey(rule => rule.UserId).OnDelete(DeleteBehavior.NoAction);
+            table.HasOne<Category>().WithMany().HasForeignKey(rule => rule.CategoryId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<StatementImport>(table =>

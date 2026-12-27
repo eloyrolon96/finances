@@ -68,6 +68,8 @@ app.MapSessions();
 app.MapAccounts();
 app.MapTransactions();
 app.MapImports();
+app.MapCategories();
+app.MapRules();
 
 app.Run();
 return 0;

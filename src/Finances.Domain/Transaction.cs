@@ -6,7 +6,14 @@ namespace Finances.Domain;
 
 /// <summary>Money going into (positive) or out of (negative) an account, in the currency of that account.</summary>
 public sealed partial class Transaction(
-    Guid id, Guid accountId, DateOnly date, decimal amount, string currency, string description, byte[]? sourceFingerprint = null)
+    Guid id,
+    Guid accountId,
+    DateOnly date,
+    decimal amount,
+    string currency,
+    string description,
+    byte[]? sourceFingerprint = null,
+    Guid? categoryId = null)
 {
     public const int MaxDescriptionLength = 200;
 
@@ -27,6 +34,9 @@ public sealed partial class Transaction(
     /// statement brought it. Corrections do not change it, so the transaction is recognized if the same statement is imported again.
     /// </summary>
     public byte[]? SourceFingerprint { get; } = sourceFingerprint;
+
+    /// <summary><c>null</c> if it has no category.</summary>
+    public Guid? CategoryId { get; } = categoryId;
 
     public Money Money => new(Amount, Currency);
 

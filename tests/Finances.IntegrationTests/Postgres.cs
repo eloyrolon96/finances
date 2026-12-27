@@ -63,6 +63,34 @@ public sealed class Postgres : IAsyncLifetime
         throw new TimeoutException("The database logs did not arrive within 30 seconds.");
     }
 
+    /// <summary>Runs a statement in a database transaction that stays open, with its locks, until it is disposed.</summary>
+    public static async Task<NpgsqlConnection> BlockAsync(string connectionString, string sql)
+    {
+        // Without pooling: closing the connection releases the locks.
+        var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand($"BEGIN; {sql}", connection);
+        await command.ExecuteNonQueryAsync();
+        return connection;
+    }
+
+    /// <summary>Waits until that many sessions of the database are waiting for a lock.</summary>
+    public static async Task WaitForBlockedAsync(string connectionString, long sessions)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(15); await Task.Delay(50))
+        {
+            if (await dataSource.CreateCommand(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
+                .ExecuteScalarAsync() is long blocked && blocked >= sessions)
+            {
+                return;
+            }
+        }
+
+        throw new TimeoutException($"There are not {sessions} blocked sessions.");
+    }
+
     public static FinancesDbContext CreateContext(string connectionString) =>
         new(new DbContextOptionsBuilder<FinancesDbContext>().UseNpgsql(connectionString).Options);
 }
