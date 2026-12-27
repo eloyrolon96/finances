@@ -143,9 +143,7 @@ public class SecurityTests(Postgres postgres)
 
         await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => api.RegisterAsync(email)));
 
-        var (output, errors) = await postgres.Container.GetLogsAsync();
-        Assert.Contains("database system is ready", output + errors);
-        Assert.DoesNotContain(email, output + errors);
+        Assert.DoesNotContain(email, await postgres.GetLogsAsync());
     }
 
     private static async Task<string> DumpAsync(string connectionString)

@@ -1,5 +1,7 @@
 # Finances
 
+[![CI](https://github.com/eloyrolon96/finances/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eloyrolon96/finances/actions/workflows/ci.yml?query=branch%3Amain)
+
 A personal finance backend, under construction. The goal is to import statements from different banks, categorize transactions and detect anomalous charges.
 
 For now you can register, create accounts, enter transactions by hand and import them from a bank's CSV. There are no categories or reports yet.

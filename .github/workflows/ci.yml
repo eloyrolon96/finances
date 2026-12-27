@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push cancels the previous run of its branch. On main, each commit has its own group and keeps its result.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# GitHub marks a job that reaches its limit as cancelled, but a step that does as failed. That is why the steps have a
+# shorter limit than the job.
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Workflow tool tests
+        timeout-minutes: 2
+        run: node --test tools/sdd.test.mjs
+      - name: Checks
+        timeout-minutes: 15
+        run: node tools/sdd.mjs check
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Downloading and building do not count towards the 60 seconds.
+      - name: Prepare the images
+        timeout-minutes: 15
+        run: |
+          docker compose pull db
+          docker compose build
+      - name: Start with the README command
+        timeout-minutes: 2
+        run: |
+          timeout 60 bash -c '
+            docker compose up --build -d
+            until curl -fsS http://localhost:8080/health/ready; do sleep 1; done'
+      - name: Container logs
+        if: failure()
+        run: docker compose logs

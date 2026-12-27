@@ -88,6 +88,17 @@ test("stop runs the checks only after code edits and does not loop", () => {
   assert.equal(fs.existsSync(p("specs/.dirty")), false);
 });
 
+test("check shows the whole output of a failure and stop only its end", () => {
+  approved();
+  ok(guard("src/a.js"));
+  write("long.cjs", "console.log('CAUSE' + 'x'.repeat(100000) + 'END'); process.exitCode = 1;");
+  checks("node long.cjs");
+  no(sdd(["check"]), /CAUSEx+END/);
+  const stop = sdd(["hook-stop"], {});
+  no(stop, /xEND/, 2);
+  assert.doesNotMatch(stop.out, /CAUSE/);
+});
+
 test("done requires finished tasks and passing checks", () => {
   approved();
   no(sdd(["done"]), /0\/2/);

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Finances.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -38,6 +39,28 @@ public sealed class Postgres : IAsyncLifetime
         await using var db = CreateContext(connectionString);
         await db.Database.MigrateAsync();
         return connectionString;
+    }
+
+    /// <summary>
+    /// The server logs, complete up to this moment. They can take a while to arrive, so it writes a marker and waits for it:
+    /// otherwise, a test could miss a leak that had not arrived yet.
+    /// </summary>
+    public async Task<string> GetLogsAsync()
+    {
+        var marker = $"log_marker_{Guid.NewGuid():N}";
+        await using var dataSource = NpgsqlDataSource.Create(Container.GetConnectionString());
+        await Assert.ThrowsAsync<PostgresException>(() => dataSource.CreateCommand($"SELECT '{marker}'::int").ExecuteScalarAsync());
+
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(30); await Task.Delay(100))
+        {
+            var (output, errors) = await Container.GetLogsAsync();
+            if ((output + errors).Contains(marker, StringComparison.Ordinal))
+            {
+                return output + errors;
+            }
+        }
+
+        throw new TimeoutException("The database logs did not arrive within 30 seconds.");
     }
 
     public static FinancesDbContext CreateContext(string connectionString) =>

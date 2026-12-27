@@ -436,8 +436,7 @@ public class ImportsTests(Postgres postgres)
         Assert.Equal(0L, await dataSource.CreateCommand(
             "SELECT count(*) FROM imports i WHERE i::text ~ 'Reserved|8765432|PrivateFile'").ExecuteScalarAsync());
 
-        var (output, errors) = await postgres.Container.GetLogsAsync();
-        var logs = string.Join('\n', api.Logs) + output + errors;
+        var logs = string.Join('\n', api.Logs) + await postgres.GetLogsAsync();
         Assert.Contains("/imports", logs);
         foreach (var privateValue in new[] { "ReservedText", "ReservedNote", "8765432", "PrivateFile" })
         {

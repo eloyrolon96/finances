@@ -91,7 +91,7 @@ function runChecks({ quiet = false } = {}) {
     const r = spawnSync(command, { cwd: ROOT, shell: true, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     if (r.status !== 0) {
       const output = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ?? ""}`;
-      return `"${name}" failed (${command}):\n${output.slice(-4000)}`;
+      return `"${name}" failed (${command}):\n${quiet ? output.slice(-4000) : output}`;
     }
     if (!quiet) console.log(`OK  ${name}`);
   }

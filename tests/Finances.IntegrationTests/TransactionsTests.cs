@@ -202,17 +202,13 @@ public class TransactionsTests(Postgres postgres)
         var creations = Enumerable.Range(0, 5).Select(_ => alice.SendAsync("POST", $"{empty}/transactions", Json("2027-01-15", "7654321.09", "PrivateDescription")));
         await Task.WhenAll(creations.Append(alice.SendAsync("DELETE", empty)));
 
-        // An error of our own, to check that the database logs got this far.
-        await using var dataSource = NpgsqlDataSource.Create(connectionString);
-        await Assert.ThrowsAsync<PostgresException>(() => dataSource.CreateCommand("SELECT 'log_marker'::int").ExecuteScalarAsync());
-        var (output, errors) = await postgres.Container.GetLogsAsync();
+        var databaseLogs = await postgres.GetLogsAsync();
         var apiLogs = string.Join('\n', api.Logs);
-        Assert.Contains("log_marker", output + errors);
         Assert.Contains("/transactions", apiLogs);
         foreach (var privateValue in new[] { "PrivateName", "PrivateDescription", "7654321" })
         {
             Assert.DoesNotContain(privateValue, apiLogs);
-            Assert.DoesNotContain(privateValue, output + errors);
+            Assert.DoesNotContain(privateValue, databaseLogs);
         }
     }
 
