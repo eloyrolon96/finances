@@ -34,9 +34,9 @@ internal sealed record TransactionPage(IReadOnlyList<TransactionResponse> Transa
 
 internal static class Transactions
 {
-    private const int DefaultPageSize = 50;
-    private const int MaxPageSize = 100;
-    private const int MaxPage = 1_000_000;
+    internal const int DefaultPageSize = 50;
+    internal const int MaxPageSize = 100;
+    internal const int MaxPage = 1_000_000;
     private const string WithoutCategory = "none";
 
     public static void MapTransactions(this IEndpointRouteBuilder routes)
@@ -153,7 +153,12 @@ internal static class Transactions
     }
 
     private static async Task<Results<Created<TransactionResponse>, ValidationProblem, ProblemHttpResult>> CreateAsync(
-        Guid accountId, NewTransactionInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+        Guid accountId,
+        NewTransactionInput input,
+        ClaimsPrincipal principal,
+        FinancesDbContext db,
+        ReviewWorker reviews,
+        CancellationToken cancellationToken)
     {
         var errors = Validate(input, out var date, out var amount);
         Guid? categoryId = null;
@@ -193,7 +198,9 @@ internal static class Transactions
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await db.RequestReviewAsync(accountId, cancellationToken);
             await dbTransaction.CommitAsync(cancellationToken);
+            reviews.Notify();
         }
         catch (DbUpdateException error) when (error.InnerException is PostgresException
         {
@@ -226,6 +233,7 @@ internal static class Transactions
         TransactionInput input,
         ClaimsPrincipal principal,
         FinancesDbContext db,
+        ReviewWorker reviews,
         CancellationToken cancellationToken)
     {
         var errors = Validate(input, out var date, out var amount);
@@ -234,6 +242,7 @@ internal static class Transactions
             return TypedResults.ValidationProblem(errors);
         }
 
+        await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await db.TransactionsOf(principal, accountId)
             .Where(transaction => transaction.Id == transactionId)
             .ExecuteUpdateAsync(
@@ -245,7 +254,15 @@ internal static class Transactions
 
         // If it is not theirs nothing was changed, and this query does not find it either.
         var response = await GetAsync(accountId, transactionId, principal, db, cancellationToken);
-        return response.Result is Ok<TransactionResponse> owned ? owned : Accounts.NotFound();
+        if (response.Result is not Ok<TransactionResponse> owned)
+        {
+            return Accounts.NotFound();
+        }
+
+        await db.RequestReviewAsync(accountId, cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
+        reviews.Notify();
+        return owned;
     }
 
     private static async Task<Results<Ok<TransactionResponse>, ValidationProblem, ProblemHttpResult>> AssignCategoryAsync(
@@ -279,12 +296,26 @@ internal static class Transactions
     }
 
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
-        Guid accountId, Guid transactionId, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+        Guid accountId,
+        Guid transactionId,
+        ClaimsPrincipal principal,
+        FinancesDbContext db,
+        ReviewWorker reviews,
+        CancellationToken cancellationToken)
     {
+        await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var deleted = await db.TransactionsOf(principal, accountId)
             .Where(transaction => transaction.Id == transactionId)
             .ExecuteDeleteAsync(cancellationToken);
-        return deleted == 0 ? Accounts.NotFound() : TypedResults.NoContent();
+        if (deleted == 0)
+        {
+            return Accounts.NotFound();
+        }
+
+        await db.RequestReviewAsync(accountId, cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
+        reviews.Notify();
+        return TypedResults.NoContent();
     }
 
     private static IQueryable<Transaction> TransactionsOf(this FinancesDbContext db, ClaimsPrincipal principal, Guid accountId)
@@ -338,7 +369,7 @@ internal static class Transactions
     internal static bool TryReadDate(string? text, out DateOnly date) =>
         DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
 
-    private static bool TryReadInteger(string? text, int defaultValue, int max, out int number)
+    internal static bool TryReadInteger(string? text, int defaultValue, int max, out int number)
     {
         number = defaultValue;
         return text is null

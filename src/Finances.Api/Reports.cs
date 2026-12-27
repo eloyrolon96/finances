@@ -129,7 +129,7 @@ internal static class Reports
     }
 
     /// <summary>The same error for an account that belongs to others and one that does not exist.</summary>
-    private static async Task<Guid?> ReadAccountAsync(
+    internal static async Task<Guid?> ReadAccountAsync(
         string? account,
         ClaimsPrincipal principal,
         FinancesDbContext db,

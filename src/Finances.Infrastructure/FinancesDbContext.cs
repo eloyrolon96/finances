@@ -24,6 +24,10 @@ public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> option
 
     public DbSet<StatementImport> Imports => Set<StatementImport>();
 
+    public DbSet<Alert> Alerts => Set<Alert>();
+
+    public DbSet<PendingReview> PendingReviews => Set<PendingReview>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<User>(table =>
@@ -147,6 +151,41 @@ public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> option
             table.HasIndex(import => import.UploadedAt)
                 .HasFilter($"status = '{StatementImport.Pending}'").HasDatabaseName("ix_imports_pending");
             table.HasOne<Account>().WithMany().HasForeignKey(import => import.AccountId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<Alert>(table =>
+        {
+            table.ToTable("alerts");
+            table.HasKey(alert => alert.Id);
+            table.Property(alert => alert.Id).HasColumnName("id").ValueGeneratedNever();
+            // Without a foreign key: checking it would make reviews and imports of the same account wait for each other.
+            table.Property(alert => alert.AccountId).HasColumnName("account_id");
+            table.Property(alert => alert.Type).HasColumnName("type");
+            table.Property(alert => alert.ChargeId).HasColumnName("charge_id");
+            table.Property(alert => alert.PreviousId).HasColumnName("previous_id");
+            table.Property(alert => alert.EarlierId).HasColumnName("earlier_id");
+            table.Property(alert => alert.Dismissed).HasColumnName("dismissed");
+            table.Ignore(alert => alert.Anomaly);
+            table.HasIndex(alert => new { alert.ChargeId, alert.PreviousId, alert.EarlierId, alert.Type })
+                .IsUnique().AreNullsDistinct(false).HasDatabaseName("ix_alerts_transactions_type");
+            table.HasIndex(alert => alert.AccountId).HasDatabaseName("ix_alerts_account_id");
+            table.HasIndex(alert => alert.PreviousId).HasDatabaseName("ix_alerts_previous_id");
+            table.HasIndex(alert => alert.EarlierId).HasDatabaseName("ix_alerts_earlier_id");
+            // Deleting a transaction deletes its alerts.
+            table.HasOne<Transaction>().WithMany().HasForeignKey(alert => alert.ChargeId).OnDelete(DeleteBehavior.Cascade);
+            table.HasOne<Transaction>().WithMany().HasForeignKey(alert => alert.PreviousId).OnDelete(DeleteBehavior.Cascade);
+            table.HasOne<Transaction>().WithMany().HasForeignKey(alert => alert.EarlierId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PendingReview>(table =>
+        {
+            table.ToTable("pending_reviews");
+            table.HasKey(review => review.Id);
+            table.Property(review => review.Id).HasColumnName("id").UseIdentityAlwaysColumn();
+            // Without a foreign key, for the same reason. Reviewing an account that no longer exists does nothing.
+            table.Property(review => review.AccountId).HasColumnName("account_id");
+            table.Property(review => review.RetryAt).HasColumnName("retry_at");
+            table.HasIndex(review => review.AccountId).HasDatabaseName("ix_pending_reviews_account_id");
         });
 
         modelBuilder.Entity<LoginAttempts>(table =>

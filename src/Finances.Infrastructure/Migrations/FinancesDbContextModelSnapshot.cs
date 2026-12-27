@@ -60,6 +60,57 @@ namespace Finances.Infrastructure.Migrations
                     b.ToTable("accounts", (string)null);
                 });
 
+            modelBuilder.Entity("Finances.Domain.Alert", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<Guid>("ChargeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("charge_id");
+
+                    b.Property<bool>("Dismissed")
+                        .HasColumnType("boolean")
+                        .HasColumnName("dismissed");
+
+                    b.Property<Guid?>("EarlierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("earlier_id");
+
+                    b.Property<Guid>("PreviousId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("previous_id");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("type");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId")
+                        .HasDatabaseName("ix_alerts_account_id");
+
+                    b.HasIndex("EarlierId")
+                        .HasDatabaseName("ix_alerts_earlier_id");
+
+                    b.HasIndex("PreviousId")
+                        .HasDatabaseName("ix_alerts_previous_id");
+
+                    b.HasIndex("ChargeId", "PreviousId", "EarlierId", "Type")
+                        .IsUnique()
+                        .HasDatabaseName("ix_alerts_transactions_type");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("ChargeId", "PreviousId", "EarlierId", "Type"), false);
+
+                    b.ToTable("alerts", (string)null);
+                });
+
             modelBuilder.Entity("Finances.Domain.Category", b =>
                 {
                     b.Property<Guid>("Id")
@@ -327,12 +378,57 @@ namespace Finances.Infrastructure.Migrations
                     b.ToTable("login_attempts", (string)null);
                 });
 
+            modelBuilder.Entity("Finances.Infrastructure.PendingReview", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Id"));
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<DateTimeOffset?>("RetryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("retry_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccountId")
+                        .HasDatabaseName("ix_pending_reviews_account_id");
+
+                    b.ToTable("pending_reviews", (string)null);
+                });
+
             modelBuilder.Entity("Finances.Domain.Account", b =>
                 {
                     b.HasOne("Finances.Domain.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Finances.Domain.Alert", b =>
+                {
+                    b.HasOne("Finances.Domain.Transaction", null)
+                        .WithMany()
+                        .HasForeignKey("ChargeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Finances.Domain.Transaction", null)
+                        .WithMany()
+                        .HasForeignKey("EarlierId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("Finances.Domain.Transaction", null)
+                        .WithMany()
+                        .HasForeignKey("PreviousId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
 

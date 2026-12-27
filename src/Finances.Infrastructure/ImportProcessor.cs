@@ -32,7 +32,7 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
             await db.SaveChangesAsync(cancellationToken);
             await dbTransaction.CommitAsync(cancellationToken);
         }
-        catch (Exception error) when (!cancellationToken.IsCancellationRequested && !IsConnectionError(error))
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && !ConnectionErrors.Includes(error))
         {
             // Retrying it would give the same error and block the others.
             await dbTransaction.RollbackAsync(cancellationToken);
@@ -84,6 +84,11 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
             row.Description,
             row.Fingerprint,
             matcher.Find(row.Description))));
+        if (match.Missing.Count > 0)
+        {
+            await db.RequestReviewAsync(import.AccountId, cancellationToken);
+        }
+
         import.Complete(parsed.Rows.Count, match.Missing.Count);
     }
 
@@ -110,22 +115,6 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
                 .SetProperty(import => import.Reason, "An unexpected error occurred while processing the file.")
                 .SetProperty(import => import.Content, (byte[]?)null),
             cancellationToken);
-
-    /// <summary>The database did not respond or closed the connection: worth retrying.</summary>
-    private static bool IsConnectionError(Exception error)
-    {
-        for (var current = error; current is not null; current = current.InnerException)
-        {
-            if (current is NpgsqlException { IsTransient: true }
-                || current is NpgsqlException and not PostgresException
-                || (current is PostgresException databaseError && databaseError.SqlState.StartsWith("57P", StringComparison.Ordinal)))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     [LoggerMessage(LogLevel.Error, "Import {Id} failed with an unexpected error: {Type}.")]
     private static partial void UnexpectedError(ILogger logs, Guid id, string type);

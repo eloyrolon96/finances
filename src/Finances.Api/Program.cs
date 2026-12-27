@@ -26,6 +26,9 @@ builder.Services.AddScoped<LoginAttemptGuard>();
 builder.Services.AddScoped<ImportProcessor>();
 builder.Services.AddSingleton<ImportWorker>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ImportWorker>());
+builder.Services.AddScoped<AccountReviewer>();
+builder.Services.AddSingleton<ReviewWorker>();
+builder.Services.AddHostedService(services => services.GetRequiredService<ReviewWorker>());
 builder.Services.AddSingleton<IPasswordHasher<Email>, PasswordHasher<Email>>();
 builder.Services.Configure<PasswordHasherOptions>(options => options.IterationCount = 210_000);
 
@@ -71,6 +74,7 @@ app.MapImports();
 app.MapCategories();
 app.MapRules();
 app.MapReports();
+app.MapAlerts();
 
 app.Run();
 return 0;
