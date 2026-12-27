@@ -8,22 +8,28 @@ namespace Finances.Infrastructure;
 /// <summary>Processes pending imports one at a time, each in a single database transaction.</summary>
 public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<ImportProcessor> logs)
 {
+    /// <param name="postponed">
+    /// The ones that had a temporary error. They go after the others, because it could happen every time with the same file.
+    /// </param>
     /// <returns><c>false</c> if there were none pending.</returns>
-    public async Task<bool> ProcessNextAsync(CancellationToken cancellationToken)
+    public async Task<bool> ProcessNextAsync(ISet<Guid> postponed, CancellationToken cancellationToken)
     {
+        var skipped = postponed.ToArray();
         db.ChangeTracker.Clear();
         await using var dbTransaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         // Skips the ones another instance of the API is already processing.
         var import = (await db.Imports
             .FromSql($"""
-                SELECT * FROM imports WHERE status = {StatementImport.Pending}
+                SELECT * FROM imports WHERE status = {StatementImport.Pending} AND id <> ALL({skipped})
                 ORDER BY uploaded_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
                 """)
             .ToListAsync(cancellationToken)).SingleOrDefault();
         if (import is null)
         {
-            return false;
+            // Now it is the turn of the postponed ones.
+            postponed.Clear();
+            return skipped.Length > 0;
         }
 
         try
@@ -32,7 +38,12 @@ public sealed partial class ImportProcessor(FinancesDbContext db, ILogger<Import
             await db.SaveChangesAsync(cancellationToken);
             await dbTransaction.CommitAsync(cancellationToken);
         }
-        catch (Exception error) when (!cancellationToken.IsCancellationRequested && !ConnectionErrors.Includes(error))
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested && ConnectionErrors.Includes(error))
+        {
+            postponed.Add(import.Id);
+            throw;
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
             // Retrying it would give the same error and block the others.
             await dbTransaction.RollbackAsync(cancellationToken);

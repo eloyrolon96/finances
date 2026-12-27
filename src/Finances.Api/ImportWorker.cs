@@ -6,9 +6,11 @@ namespace Finances.Api;
 internal sealed class ImportWorker(IServiceScopeFactory scopes, ReviewWorker reviews, ILogger<ImportWorker> logs)
     : QueueWorker(scopes, logs)
 {
+    private readonly HashSet<Guid> postponed = [];
+
     protected override async Task<bool> DoNextAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
-        if (!await services.GetRequiredService<ImportProcessor>().ProcessNextAsync(cancellationToken))
+        if (!await services.GetRequiredService<ImportProcessor>().ProcessNextAsync(postponed, cancellationToken))
         {
             return false;
         }

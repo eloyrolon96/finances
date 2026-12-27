@@ -396,6 +396,27 @@ public class ImportsTests(Postgres postgres)
     }
 
     [Fact]
+    public async Task An_import_with_a_temporary_error_goes_after_the_others_and_is_retried()
+    {
+        var connectionString = await postgres.CreateMigratedDatabaseAsync();
+        await using var api = new TestApi(connectionString);
+        using var alice = await api.SignInAsAsync("alice@example.com");
+        var (broken, healthy) = (await alice.CreateAccountAsync(), await alice.CreateAccountAsync());
+        // Out of memory: worth retrying soon, but it can happen every time with the same file.
+        await RunAsync(connectionString, $"""
+            CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''broken'' USING ERRCODE = ''53200''; END';
+            CREATE TRIGGER fail BEFORE INSERT ON transactions FOR EACH ROW WHEN (NEW.account_id = '{broken[10..]}') EXECUTE FUNCTION fail()
+            """);
+
+        var first = await UploadValidAsync(alice, broken, January);
+        await AssertResultAsync(alice, healthy, await UploadValidAsync(alice, healthy, January), 3, 3, 0);
+        Assert.Equal("pending", (await ReadImportAsync(alice, broken, first)).GetProperty("status").GetString());
+
+        await RunAsync(connectionString, "DROP TRIGGER fail ON transactions");
+        await AssertResultAsync(alice, broken, first, 3, 3, 0);
+    }
+
+    [Fact]
     public async Task An_unexpected_error_marks_the_import_as_failed_and_does_not_block_the_others()
     {
         var connectionString = await postgres.CreateMigratedDatabaseAsync();
