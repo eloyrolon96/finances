@@ -14,7 +14,7 @@ public class SecurityTests(Postgres postgres)
 {
     private static readonly string[] PublicEndpoints =
     [
-        "GET /openapi/{documentName}.json", "GET /health/live", "GET /health/ready", "POST /sessions", "POST /users",
+        "GET /openapi/{documentName}.json", "GET /", "GET /health/live", "GET /health/ready", "POST /sessions", "POST /users",
     ];
 
     [Fact]

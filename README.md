@@ -4,7 +4,11 @@
 
 A personal finance backend, under construction. The goal is to import statements from different banks, categorize transactions and detect anomalous charges.
 
-For now you can register, create accounts, enter transactions by hand, import them from a bank's CSV, categorize them with your own rules, see what you spend by period and get alerts about duplicate charges and subscriptions that went up. There is no web interface yet.
+You can register, create accounts, import transactions from a bank's CSV, categorize them, see what you spend by period and get alerts about duplicate charges and subscriptions that went up. The main path can be done from a web page; the API can also enter transactions by hand and categorize with your own rules.
+
+![Summary of the month by category](docs/images/reports.png)
+
+![Alerts about a duplicate charge and a subscription that went up](docs/images/alerts.png)
 
 ## Getting started
 
@@ -14,7 +18,9 @@ You only need Docker running:
 docker compose up --build -d
 ```
 
-Then open `http://localhost:8080/health/ready`. It should return `{"database":"healthy"}`. The first time takes longer, because it downloads and builds the images.
+Then open `http://localhost:8080`, register with any email, create an account and import the fictional statement in `docs/examples/sample-statement.csv`: its columns are `Date`, `Details` and `Amount`, their names are in row 2, the dates are `DD/MM/YYYY`, the delimiter is a semicolon and the decimal separator a comma.
+
+The first time takes longer, because it downloads and builds the images. If the page does not open, these addresses help to find out why:
 
 | Address | What it tells you |
 |---|---|
@@ -25,7 +31,17 @@ To stop it, run `docker compose down`. The data is kept in a volume.
 
 The default PostgreSQL password is for local use only, and the database does not publish its port. To use another one, set `POSTGRES_PASSWORD` before the first start, using only letters, numbers and hyphens: characters such as `;` break the connection string.
 
-## Using it
+## Using the page
+
+- **Accounts:** one for each bank, card or wallet. Only accounts without transactions can be deleted.
+- **Import:** the page shows the first lines of the file, to copy the names of its columns.
+- **Transactions:** filter them by period and category, and choose the category of each one.
+- **Reports:** the summary of a period and the evolution by month, separately for each currency.
+- **Alerts:** dismiss the ones that are fine. The dismissed ones can be restored.
+
+It works in the current versions of Chrome, Edge, Firefox and Safari. Entering transactions by hand and managing categories and rules is only in the API.
+
+## Using the API
 
 The OpenAPI documentation is at `http://localhost:8080/openapi/v1.json`.
 
@@ -133,13 +149,24 @@ A session expires after 7 days without use, or 30 days after it started. Five fa
 
 ## Development
 
-It requires the .NET 10 SDK, Node 18 or later and Docker running, because the integration tests create a real PostgreSQL.
+It requires the .NET 10 SDK, Node 24 and Docker running, because the tests use a real PostgreSQL. The first time, install the dependencies of the page and the browser of its tests, which takes a few hundred MB:
+
+```
+npm --prefix web ci
+npm --prefix web exec -- playwright install --only-shell chromium
+```
+
+And then, for every change:
 
 ```
 node tools/sdd.mjs check
 ```
 
-That command builds, checks the format and runs the unit and integration tests. To add a migration:
+That command builds, checks the format and runs all the tests. The ones in the browser start a copy of the project with Docker Compose, on port 18081 and with its own data, and delete it at the end.
+
+To work on the page, start the project and then run `npm --prefix web run dev`: it shows the changes at `http://localhost:5173/app/` and uses the API of port 8080.
+
+To add a migration:
 
 ```
 dotnet tool restore
@@ -151,6 +178,7 @@ dotnet ef migrations add Name --project src/Finances.Infrastructure --startup-pr
 - `src/Finances.Domain`: business rules, without external dependencies
 - `src/Finances.Infrastructure`: PostgreSQL access and migrations
 - `src/Finances.Api`: HTTP API; with the `migrate` argument, it applies the migrations and exits
-- `tests/`: unit, architecture and integration tests
+- `web/`: the page, in React, and its tests
+- `tests/`: unit, architecture and integration tests of the API
 
 The project is built from specifications: each feature has its own in `specs/`. The principles are in `docs/constitution.md` and the workflow in `docs/sdd.md`.

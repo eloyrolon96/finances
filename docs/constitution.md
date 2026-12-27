@@ -20,12 +20,12 @@ There is no deadline. The project moves forward in stages, and each finished sta
 - **Language and framework**: C# with ASP.NET Core on .NET 10 (LTS).
 - **Database**: PostgreSQL, with EF Core and migrations versioned in the repo.
 - **Background processes**: .NET `BackgroundService`, with pending work stored in PostgreSQL. No message broker until a spec justifies it.
-- **Tests**: xUnit. Integration tests use a real PostgreSQL with Testcontainers, so they need Docker running.
+- **Tests**: xUnit. Integration tests use a real PostgreSQL with Testcontainers, so they need Docker running. The web interface uses Vitest, and Playwright against the project started with Docker Compose.
 - **API**: REST, documented with OpenAPI.
-- **Web interface**: simple, in a later stage. The technology is decided in its spec.
+- **Web interface**: React with TypeScript, compiled with Vite into static files that the API itself serves. It only uses the public API, and does no calculations with money.
 - **Deployment**: Docker image, runnable locally with Docker Compose and published as a demo with fictional data. The provider is decided in the deployment spec.
 
-Structure: a monolith with `src/Finances.Domain`, `src/Finances.Infrastructure` and `src/Finances.Api`, and the tests in `tests/`.
+Structure: a monolith with `src/Finances.Domain`, `src/Finances.Infrastructure` and `src/Finances.Api`, the web interface in `web/`, and the tests in `tests/` and `web/`.
 
 ## Principles
 

@@ -53,6 +53,7 @@ if (args is ["migrate"])
 }
 
 app.UseStatusCodePages();
+app.UseWebInterface();
 app.UseAuthentication();
 app.UseAuthorization();
 

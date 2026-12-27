@@ -2,5 +2,10 @@
 !global.json
 !Directory.Build.props
 !src/
+!web/
 **/bin/
 **/obj/
+web/node_modules/
+web/dist/
+web/e2e/
+web/test-results/

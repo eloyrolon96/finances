@@ -1,0 +1,8 @@
+# The same project as the README, in a copy of its own: another name, port and volume, deleted at the end.
+services:
+  migrations:
+    image: finances-e2e
+  api:
+    image: finances-e2e
+    ports: !override
+      - "127.0.0.1:18081:8080"
