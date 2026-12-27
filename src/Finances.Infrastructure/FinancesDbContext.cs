@@ -1,0 +1,134 @@
+using System.Text.Json;
+using Finances.Domain;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Design;
+
+namespace Finances.Infrastructure;
+
+public sealed class FinancesDbContext(DbContextOptions<FinancesDbContext> options) : DbContext(options)
+{
+    public const string UniqueEmailIndex = "ix_users_email";
+
+    public DbSet<User> Users => Set<User>();
+
+    public DbSet<Session> Sessions => Set<Session>();
+
+    public DbSet<Account> Accounts => Set<Account>();
+
+    public DbSet<Transaction> Transactions => Set<Transaction>();
+
+    public DbSet<StatementImport> Imports => Set<StatementImport>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<User>(table =>
+        {
+            table.ToTable("users");
+            table.HasKey(user => user.Id);
+            table.Property(user => user.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(user => user.Email).HasColumnName("email").HasMaxLength(Email.MaxLength)
+                .HasConversion(email => email.Value, value => ReadEmail(value));
+            table.Property(user => user.PasswordHash).HasColumnName("password_hash");
+            table.Property(user => user.CreatedAt).HasColumnName("created_at");
+            table.HasIndex(user => user.Email).IsUnique().HasDatabaseName(UniqueEmailIndex);
+        });
+
+        modelBuilder.Entity<Session>(table =>
+        {
+            table.ToTable("sessions");
+            table.HasKey(session => session.Id);
+            table.Property(session => session.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(session => session.UserId).HasColumnName("user_id");
+            table.Property(session => session.TokenHash).HasColumnName("token_hash");
+            table.Property(session => session.StartedAt).HasColumnName("started_at");
+            table.Property(session => session.LastUsedAt).HasColumnName("last_used_at");
+            table.HasIndex(session => session.TokenHash).IsUnique().HasDatabaseName("ix_sessions_token_hash");
+            table.HasIndex(session => session.UserId).HasDatabaseName("ix_sessions_user_id");
+            table.HasOne<User>().WithMany().HasForeignKey(session => session.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Account>(table =>
+        {
+            table.ToTable("accounts");
+            table.HasKey(account => account.Id);
+            table.Property(account => account.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(account => account.UserId).HasColumnName("user_id");
+            table.Property(account => account.Name).HasColumnName("name").HasMaxLength(Account.MaxNameLength);
+            table.Property(account => account.Type).HasColumnName("type");
+            table.Property(account => account.Currency).HasColumnName("currency");
+            table.Property(account => account.CreatedAt).HasColumnName("created_at");
+            table.HasIndex(account => account.UserId).HasDatabaseName("ix_accounts_user_id");
+            table.HasOne<User>().WithMany().HasForeignKey(account => account.UserId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<Transaction>(table =>
+        {
+            table.ToTable("transactions");
+            table.HasKey(transaction => transaction.Id);
+            table.Property(transaction => transaction.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(transaction => transaction.AccountId).HasColumnName("account_id");
+            table.Property(transaction => transaction.Date).HasColumnName("date");
+            table.Property(transaction => transaction.Amount).HasColumnName("amount").HasPrecision(14, 2);
+            table.Property(transaction => transaction.Currency).HasColumnName("currency");
+            table.Property(transaction => transaction.Description).HasColumnName("description")
+                .HasMaxLength(Transaction.MaxDescriptionLength);
+            table.Property(transaction => transaction.SourceFingerprint).HasColumnName("source_fingerprint");
+            table.Ignore(transaction => transaction.Money);
+            table.HasIndex(transaction => new { transaction.AccountId, transaction.Date, transaction.Id })
+                .HasDatabaseName("ix_transactions_account_id_date_id");
+            // Prevents deleting an account with transactions, even if they are added at the same time.
+            table.HasOne<Account>().WithMany().HasForeignKey(transaction => transaction.AccountId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<StatementImport>(table =>
+        {
+            table.ToTable("imports");
+            table.HasKey(import => import.Id);
+            table.Property(import => import.Id).HasColumnName("id").ValueGeneratedNever();
+            table.Property(import => import.AccountId).HasColumnName("account_id");
+            table.Property(import => import.UploadedAt).HasColumnName("uploaded_at");
+            table.Property(import => import.Options).HasColumnName("options").HasColumnType("jsonb")
+                .HasConversion(
+                    options => JsonSerializer.Serialize(options, JsonSerializerOptions.Default),
+                    json => JsonSerializer.Deserialize<ReadingOptions>(json, JsonSerializerOptions.Default)!);
+            table.Property(import => import.Content).HasColumnName("content");
+            table.Property(import => import.Status).HasColumnName("status");
+            table.Property(import => import.RowsRead).HasColumnName("rows_read");
+            table.Property(import => import.Added).HasColumnName("added");
+            table.Property(import => import.Reason).HasColumnName("reason");
+            table.Property(import => import.TotalErrors).HasColumnName("total_errors");
+            // The list is replaced as a whole and never modified: comparing the reference is enough.
+            table.Property(import => import.Errors).HasColumnName("errors").HasColumnType("jsonb")
+                .HasConversion(
+                    errors => JsonSerializer.Serialize(errors, JsonSerializerOptions.Default),
+                    json => JsonSerializer.Deserialize<List<RowError>>(json, JsonSerializerOptions.Default)!,
+                    new ValueComparer<IReadOnlyList<RowError>>(
+                        (left, right) => ReferenceEquals(left, right), errors => errors.Count, errors => errors));
+            table.HasIndex(import => new { import.AccountId, import.UploadedAt })
+                .HasDatabaseName("ix_imports_account_id_uploaded_at");
+            table.HasIndex(import => import.UploadedAt)
+                .HasFilter($"status = '{StatementImport.Pending}'").HasDatabaseName("ix_imports_pending");
+            table.HasOne<Account>().WithMany().HasForeignKey(import => import.AccountId).OnDelete(DeleteBehavior.NoAction);
+        });
+
+        modelBuilder.Entity<LoginAttempts>(table =>
+        {
+            table.ToTable("login_attempts");
+            table.HasKey(attempts => attempts.EmailHash);
+            table.Property(attempts => attempts.EmailHash).HasColumnName("email_hash");
+            table.Property(attempts => attempts.Failures).HasColumnName("failures");
+            table.Property(attempts => attempts.BlockedUntil).HasColumnName("blocked_until");
+        });
+    }
+
+    private static Email ReadEmail(string value) =>
+        Email.TryCreate(value, out var email) ? email : throw new InvalidOperationException("The database contains an invalid email.");
+}
+
+/// <summary>Lets <c>dotnet ef</c> generate migrations without a database or configuration.</summary>
+internal sealed class FinancesDbContextFactory : IDesignTimeDbContextFactory<FinancesDbContext>
+{
+    public FinancesDbContext CreateDbContext(string[] args) =>
+        new(new DbContextOptionsBuilder<FinancesDbContext>().UseNpgsql().Options);
+}

@@ -1,0 +1,248 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Security.Claims;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Finances.Domain;
+using Finances.Infrastructure;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+
+namespace Finances.Api;
+
+/// <summary>
+/// The date and the amount arrive unconverted: automatic conversion rejects the request without saying
+/// which field is wrong, and rounds amounts with too many decimals.
+/// </summary>
+internal sealed record TransactionInput(
+    [property: JsonConverter(typeof(LenientString)), Description("In the format YYYY-MM-DD.")] string? Date,
+    JsonElement? Amount,
+    [property: JsonConverter(typeof(LenientString)), Description("From 1 to 200 characters.")] string? Description);
+
+internal sealed record TransactionResponse(Guid Id, DateOnly Date, decimal Amount, string Currency, string Description);
+
+internal sealed record TransactionPage(IReadOnlyList<TransactionResponse> Transactions, int Page, int PageSize, bool HasMore);
+
+internal static class Transactions
+{
+    private const int DefaultPageSize = 50;
+    private const int MaxPageSize = 100;
+    private const int MaxPage = 1_000_000;
+
+    public static void MapTransactions(this IEndpointRouteBuilder routes)
+    {
+        var group = routes.MapGroup("/accounts/{accountId:guid}/transactions")
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        group.MapGet("", ListAsync)
+            .WithSummary("Lists the transactions of an account")
+            .WithDescription("From newest to oldest.");
+        group.MapPost("", CreateAsync).WithSummary("Adds a transaction");
+        group.MapGet("/{transactionId:guid}", GetAsync).WithSummary("Shows a transaction");
+        group.MapPut("/{transactionId:guid}", UpdateAsync).WithSummary("Updates a transaction");
+        group.MapDelete("/{transactionId:guid}", DeleteAsync).WithSummary("Deletes a transaction");
+    }
+
+    private static async Task<Results<Ok<TransactionPage>, ValidationProblem, ProblemHttpResult>> ListAsync(
+        Guid accountId,
+        [Description("First date included, YYYY-MM-DD.")] string? from,
+        [Description("Last date included, YYYY-MM-DD.")] string? to,
+        [Description("Page number, starting at 1.")] string? page,
+        [Description("Transactions per page, from 1 to 100. Defaults to 50.")] string? pageSize,
+        ClaimsPrincipal principal,
+        FinancesDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+        DateOnly firstDate = default, lastDate = default;
+        if (from is not null && !TryReadDate(from, out firstDate))
+        {
+            errors["from"] = [DateError];
+        }
+
+        if (to is not null && !TryReadDate(to, out lastDate))
+        {
+            errors["to"] = [DateError];
+        }
+
+        if (errors.Count == 0 && from is not null && to is not null && lastDate < firstDate)
+        {
+            errors["to"] = ["The period ends before it starts."];
+        }
+
+        if (!TryReadInteger(page, 1, MaxPage, out var pageNumber))
+        {
+            errors["page"] = [$"The page must be a number between 1 and {MaxPage}."];
+        }
+
+        if (!TryReadInteger(pageSize, DefaultPageSize, MaxPageSize, out var size))
+        {
+            errors["pageSize"] = [$"The page size must be a number between 1 and {MaxPageSize}."];
+        }
+
+        if (errors.Count > 0)
+        {
+            return TypedResults.ValidationProblem(errors);
+        }
+
+        if (!await db.AccountsOf(principal).AnyAsync(account => account.Id == accountId, cancellationToken))
+        {
+            return Accounts.NotFound();
+        }
+
+        var query = db.TransactionsOf(principal, accountId);
+        if (from is not null)
+        {
+            query = query.Where(transaction => transaction.Date >= firstDate);
+        }
+
+        if (to is not null)
+        {
+            query = query.Where(transaction => transaction.Date <= lastDate);
+        }
+
+        // Asks for one extra to know if there is another page. The id breaks ties on the same date.
+        var transactions = await query
+            .OrderByDescending(transaction => transaction.Date).ThenByDescending(transaction => transaction.Id)
+            .Skip((pageNumber - 1) * size)
+            .Take(size + 1)
+            .Select(transaction => new TransactionResponse(
+                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description))
+            .ToListAsync(cancellationToken);
+
+        return TypedResults.Ok(new TransactionPage(
+            [.. transactions.Take(size)], pageNumber, size, HasMore: transactions.Count > size));
+    }
+
+    private static async Task<Results<Created<TransactionResponse>, ValidationProblem, ProblemHttpResult>> CreateAsync(
+        Guid accountId, TransactionInput input, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+    {
+        var errors = Validate(input, out var date, out var amount);
+        if (errors.Count > 0)
+        {
+            return TypedResults.ValidationProblem(errors);
+        }
+
+        var currency = await db.AccountsOf(principal)
+            .Where(account => account.Id == accountId)
+            .Select(account => account.Currency)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (currency is null)
+        {
+            return Accounts.NotFound();
+        }
+
+        var transaction = new Transaction(Guid.CreateVersion7(), accountId, date, amount, currency, input.Description!);
+        db.Transactions.Add(transaction);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException error) when (error.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.ForeignKeyViolation,
+        })
+        {
+            // The account was deleted between the query and the insert.
+            return Accounts.NotFound();
+        }
+
+        return TypedResults.Created(
+            $"/accounts/{accountId}/transactions/{transaction.Id}",
+            new TransactionResponse(transaction.Id, date, amount, currency, transaction.Description));
+    }
+
+    private static async Task<Results<Ok<TransactionResponse>, ProblemHttpResult>> GetAsync(
+        Guid accountId, Guid transactionId, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+    {
+        var owned = await db.TransactionsOf(principal, accountId)
+            .Where(transaction => transaction.Id == transactionId)
+            .Select(transaction => new TransactionResponse(
+                transaction.Id, transaction.Date, transaction.Amount, transaction.Currency, transaction.Description))
+            .SingleOrDefaultAsync(cancellationToken);
+        return owned is null ? Accounts.NotFound() : TypedResults.Ok(owned);
+    }
+
+    private static async Task<Results<Ok<TransactionResponse>, ValidationProblem, ProblemHttpResult>> UpdateAsync(
+        Guid accountId,
+        Guid transactionId,
+        TransactionInput input,
+        ClaimsPrincipal principal,
+        FinancesDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var errors = Validate(input, out var date, out var amount);
+        if (errors.Count > 0)
+        {
+            return TypedResults.ValidationProblem(errors);
+        }
+
+        await db.TransactionsOf(principal, accountId)
+            .Where(transaction => transaction.Id == transactionId)
+            .ExecuteUpdateAsync(
+                changes => changes
+                    .SetProperty(transaction => transaction.Date, date)
+                    .SetProperty(transaction => transaction.Amount, amount)
+                    .SetProperty(transaction => transaction.Description, input.Description),
+                cancellationToken);
+
+        // If it is not theirs nothing was changed, and this query does not find it either.
+        var response = await GetAsync(accountId, transactionId, principal, db, cancellationToken);
+        return response.Result is Ok<TransactionResponse> owned ? owned : Accounts.NotFound();
+    }
+
+    private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
+        Guid accountId, Guid transactionId, ClaimsPrincipal principal, FinancesDbContext db, CancellationToken cancellationToken)
+    {
+        var deleted = await db.TransactionsOf(principal, accountId)
+            .Where(transaction => transaction.Id == transactionId)
+            .ExecuteDeleteAsync(cancellationToken);
+        return deleted == 0 ? Accounts.NotFound() : TypedResults.NoContent();
+    }
+
+    private static IQueryable<Transaction> TransactionsOf(this FinancesDbContext db, ClaimsPrincipal principal, Guid accountId)
+    {
+        var ownAccounts = db.AccountsOf(principal);
+        return db.Transactions.AsNoTracking()
+            .Where(transaction => transaction.AccountId == accountId && ownAccounts.Any(account => account.Id == transaction.AccountId));
+    }
+
+    private static Dictionary<string, string[]> Validate(TransactionInput input, out DateOnly date, out decimal amount)
+    {
+        var errors = new Dictionary<string, string[]>();
+        if (!TryReadDate(input.Date, out date))
+        {
+            errors["date"] = [DateError];
+        }
+
+        amount = 0;
+        if (input.Amount is not { ValueKind: JsonValueKind.Number } value
+            || !Transaction.TryReadAmount(value.GetRawText(), out amount))
+        {
+            errors["amount"] =
+                ["The amount must be a non-zero number, with up to 12 integer digits and 2 decimals, without exponential notation."];
+        }
+
+        if (!Transaction.IsValidDescription(input.Description))
+        {
+            errors["description"] =
+                [$"The description must have between 1 and {Transaction.MaxDescriptionLength} characters, without line breaks."];
+        }
+
+        return errors;
+    }
+
+    private static bool TryReadDate(string? text, out DateOnly date) =>
+        DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+
+    private static bool TryReadInteger(string? text, int defaultValue, int max, out int number)
+    {
+        number = defaultValue;
+        return text is null
+            || (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out number) && number >= 1 && number <= max);
+    }
+
+    private const string DateError = "The date must exist and be in the format YYYY-MM-DD.";
+}

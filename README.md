@@ -1,0 +1,98 @@
+# Finances
+
+A personal finance backend, under construction. The goal is to import statements from different banks, categorize transactions and detect anomalous charges.
+
+For now you can register, create accounts, enter transactions by hand and import them from a bank's CSV. There are no categories or reports yet.
+
+## Getting started
+
+You only need Docker running:
+
+```
+docker compose up --build -d
+```
+
+Then open `http://localhost:8080/health/ready`. It should return `{"database":"healthy"}`. The first time takes longer, because it downloads and builds the images.
+
+| Address | What it tells you |
+|---|---|
+| `/health/live` | The API is running |
+| `/health/ready` | The API reaches the database and there are no pending migrations; otherwise it returns 503 |
+
+To stop it, run `docker compose down`. The data is kept in a volume.
+
+The default PostgreSQL password is for local use only, and the database does not publish its port. To use another one, set `POSTGRES_PASSWORD` before the first start, using only letters, numbers and hyphens: characters such as `;` break the connection string.
+
+## Using it
+
+The OpenAPI documentation is at `http://localhost:8080/openapi/v1.json`.
+
+| Operation | What it does |
+|---|---|
+| `POST /users` | Creates a user with email and password (12 to 128 characters) |
+| `POST /sessions` | Logs in and returns a token |
+| `GET /users/me` | Shows the user of the session |
+| `DELETE /sessions/current` | Logs out |
+| `GET` and `POST /accounts` | Lists your accounts or creates one: `bank`, `card` or `cash`, in EUR, USD or DKK |
+| `GET`, `PUT` and `DELETE /accounts/{id}` | Shows, renames or deletes an account; only accounts without transactions can be deleted |
+| `GET` and `POST /accounts/{id}/transactions` | Lists transactions, with optional `from`, `to`, `page` and `pageSize`, or adds one |
+| `GET`, `PUT` and `DELETE /accounts/{id}/transactions/{id}` | Shows, corrects or deletes a transaction |
+| `GET` and `POST /accounts/{id}/imports` | Lists the imports of an account or uploads a CSV statement |
+| `GET /accounts/{id}/imports/{id}` | Shows the status, the result and the errors of an import |
+
+All of them except the first two require the token in the `Authorization: Bearer <token>` header. An example with Bash:
+
+```
+curl -X POST localhost:8080/users -H "Content-Type: application/json" -d '{"email":"alice@example.com","password":"a nice long password"}'
+curl -X POST localhost:8080/sessions -H "Content-Type: application/json" -d '{"email":"alice@example.com","password":"a nice long password"}'
+curl localhost:8080/users/me -H "Authorization: Bearer <token>"
+curl -X POST localhost:8080/accounts -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"name":"My bank","type":"bank","currency":"EUR"}'
+curl -X POST localhost:8080/accounts/<id>/transactions -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"date":"2027-01-15","amount":-12.34,"description":"Groceries"}'
+curl "localhost:8080/accounts/<id>/transactions?from=2027-01-01&to=2027-01-31" -H "Authorization: Bearer <token>"
+```
+
+A negative amount is money going out and a positive one is money coming in, also on cards.
+
+### Importing a statement
+
+There is a fictional statement in `docs/examples/sample-statement.csv`. Each bank uses different columns, so you say how to read the file when you upload it:
+
+```
+curl -X POST localhost:8080/accounts/<id>/imports -H "Authorization: Bearer <token>" -F file=@docs/examples/sample-statement.csv -F dateColumn=Date -F descriptionColumn=Details -F amountColumn=Amount -F dateFormat=DD/MM/YYYY -F delimiter=semicolon -F decimalSeparator=comma -F headerRow=2
+```
+
+The import is processed in the background. Get the result with the `id` it returns.
+
+- **Duplicates:** if the same statement is imported twice, or two periods overlap, transactions are not duplicated.
+- **Errors:** if a row is invalid, none is imported, and the result says which ones to fix.
+- **Dates:** check the format carefully. If `DD/MM/YYYY` is confused with `MM/DD/YYYY`, some dates may be saved wrong without an error, and a whole import cannot be undone yet.
+- **Delimiters inside a value:** they must be quoted, such as `"-2,50"` in a comma-delimited file. If a row has extra columns, the file is rejected. If it is also missing its last column, this cannot be detected and the amount would be saved wrong.
+- **Limits:** 5 MB, 10,000 rows and 200 columns per file, in UTF-8 or Windows-1252.
+
+For statements with two amount columns, use `outflowColumn` and `inflowColumn` instead of `amountColumn`. For cards that show purchases as positive, add `invertSign=true`.
+
+A session expires after 7 days without use, or 30 days after it started. Five failed logins in a row block that email for 15 minutes. A forgotten password cannot be recovered yet.
+
+## Development
+
+It requires the .NET 10 SDK, Node 18 or later and Docker running, because the integration tests create a real PostgreSQL.
+
+```
+node tools/sdd.mjs check
+```
+
+That command builds, checks the format and runs the unit and integration tests. To add a migration:
+
+```
+dotnet tool restore
+dotnet ef migrations add Name --project src/Finances.Infrastructure --startup-project src/Finances.Infrastructure
+```
+
+## Structure
+
+- `src/Finances.Domain`: business rules, without external dependencies
+- `src/Finances.Infrastructure`: PostgreSQL access and migrations
+- `src/Finances.Api`: HTTP API; with the `migrate` argument, it applies the migrations and exits
+- `tests/`: unit, architecture and integration tests
+
+The project is built from specifications: each feature has its own in `specs/`. The principles are in `docs/constitution.md` and the workflow in `docs/sdd.md`.

@@ -1,0 +1,19 @@
+{
+  "exempt": [
+    "specs/",
+    "docs/",
+    ".claude/",
+    "CLAUDE.md",
+    "README.md",
+    ".gitignore",
+    "sdd.config.json",
+    "tools/sdd.mjs",
+    "tools/sdd.test.mjs"
+  ],
+  "checks": [
+    { "name": "build", "command": "dotnet build -warnaserror" },
+    { "name": "format", "command": "dotnet format --verify-no-changes --no-restore" },
+    { "name": "unit tests", "command": "dotnet test tests/Finances.UnitTests --no-build" },
+    { "name": "integration tests", "command": "dotnet test tests/Finances.IntegrationTests --no-build" }
+  ]
+}

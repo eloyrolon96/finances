@@ -1,0 +1,41 @@
+name: finances
+
+x-api: &api
+  image: finances-api
+  build: .
+  environment:
+    ConnectionStrings__Finances: Host=db;Database=finances;Username=finances;Password=${POSTGRES_PASSWORD:-local-only}
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: finances
+      # Default value for local use only: the database does not publish its port.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only}
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: during initialization PostgreSQL only listens on a local socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "finances"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrations:
+    <<: *api
+    command: ["migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *api
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+
+volumes:
+  data:
